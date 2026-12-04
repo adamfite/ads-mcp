@@ -1,0 +1,43 @@
+name: Deploy MCP connectors
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which connector to deploy
+        type: choice
+        options: [both, microsoft-ads, criteo]
+        default: both
+
+jobs:
+  microsoft-ads:
+    if: github.event_name == 'push' || inputs.target == 'both' || inputs.target == 'microsoft-ads'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+      MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+      MS_DEVELOPER_TOKEN: ${{ secrets.MS_DEVELOPER_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: scripts/deploy.sh microsoft-ads MS_CLIENT_ID=MS_CLIENT_ID MS_CLIENT_SECRET=MS_CLIENT_SECRET MS_DEVELOPER_TOKEN=MS_DEVELOPER_TOKEN
+
+  criteo:
+    if: github.event_name == 'push' || inputs.target == 'both' || inputs.target == 'criteo'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CRITEO_CLIENT_ID: ${{ secrets.CRITEO_CLIENT_ID }}
+      CRITEO_CLIENT_SECRET: ${{ secrets.CRITEO_CLIENT_SECRET }}
+      CRITEO_CONNECTOR_ACCESS_KEY: ${{ secrets.CRITEO_CONNECTOR_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: scripts/deploy.sh criteo CRITEO_CLIENT_ID=CRITEO_CLIENT_ID CRITEO_CLIENT_SECRET=CRITEO_CLIENT_SECRET CONNECTOR_ACCESS_KEY=CRITEO_CONNECTOR_ACCESS_KEY

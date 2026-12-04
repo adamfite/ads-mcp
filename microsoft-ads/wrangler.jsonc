@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "microsoft-ads-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+  "vars": {
+    // Must match the URL this Worker is served at (no trailing slash).
+    "PUBLIC_URL": "https://microsoft-ads-mcp.bentonlane.workers.dev",
+    // Optional: comma-separated emails or @domains allowed to connect. Empty = any Microsoft login
+    // (they still only see accounts their own login can reach).
+    "ALLOWED_EMAILS": ""
+  },
+  "kv_namespaces": [
+    // Created by the deploy workflow on first run; replace with your own ID if deploying by hand.
+    { "binding": "OAUTH_KV", "id": "REPLACE_WITH_KV_ID" }
+  ]
+  // Secrets (set with `wrangler secret put` or by the GitHub workflow):
+  //   MS_CLIENT_ID, MS_CLIENT_SECRET, MS_DEVELOPER_TOKEN
+}

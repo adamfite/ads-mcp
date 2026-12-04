@@ -1,0 +1,243 @@
+// Microsoft Ads MCP server on Cloudflare Workers.
+// Claude (or any MCP client) signs in here; this Worker hands the user to Microsoft
+// to sign in, keeps the Microsoft tokens encrypted in the grant, and calls the
+// Bing Ads API on the user's behalf. Users only reach accounts their own
+// Microsoft login already has access to.
+import OAuthProvider, {
+  AuthorizationError,
+  CimdFetchError,
+  OAuthError,
+  authorizationErrorRedirect,
+  type OAuthHelpers,
+} from "@cloudflare/workers-oauth-provider";
+import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
+import { buildServer } from "./tools";
+import { MS_SCOPES, MsAdsClient, MsAuthError, decodeIdToken, exchangeCode, refreshTokens, type MsTokens } from "./msads";
+
+interface Env {
+  OAUTH_KV: KVNamespace;
+  OAUTH_PROVIDER: OAuthHelpers;
+  PUBLIC_URL: string; // e.g. https://microsoft-ads-mcp.bentonlane.workers.dev
+  ALLOWED_EMAILS?: string; // optional comma-separated allowlist (emails or @domain.com)
+  MS_CLIENT_ID: string;
+  MS_CLIENT_SECRET: string;
+  MS_DEVELOPER_TOKEN: string;
+}
+
+interface Props extends Record<string, unknown> {
+  email: string;
+  name: string;
+  ms: MsTokens;
+}
+
+const AUTHORIZE_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
+
+// ---------- MCP endpoint ----------
+
+// Access tokens refreshed inside this isolate, keyed by refresh token, so
+// back-to-back tool calls don't each hit Microsoft's token endpoint.
+const tokenCache = new Map<string, MsTokens>();
+
+const mcpHandler = createMcpHandler(
+  () => {
+    const props = getMcpAuthContext()?.props as Props | undefined;
+    if (!props?.ms) throw new Error("Not signed in to Microsoft. Reconnect the connector.");
+    const env = currentEnv!;
+    const cached = tokenCache.get(props.ms.refreshToken);
+    const tokens = cached && cached.expiresAt > props.ms.expiresAt ? cached : props.ms;
+    const client = new MsAdsClient(env, tokens, (fresh) => tokenCache.set(props.ms.refreshToken, fresh));
+    return buildServer(client);
+  },
+  { route: "/mcp" },
+);
+
+let currentEnv: Env | undefined;
+
+const apiHandler = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    currentEnv = env;
+    return mcpHandler(request, env, ctx);
+  },
+};
+
+// ---------- Sign-in pages ----------
+
+const escape = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function page(title: string, body: string, headers?: Headers, status = 200) {
+  const h = headers ?? new Headers();
+  h.set("Content-Type", "text/html; charset=utf-8");
+  return new Response(
+    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escape(title)}</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#1a1a1a;line-height:1.5}
+h1{font-size:22px}button{font:inherit;padding:10px 18px;border-radius:8px;border:1px solid #888;background:#fff;cursor:pointer;margin-right:8px}
+button.primary{background:#0067b8;color:#fff;border-color:#0067b8}.warn{background:#fff4e5;padding:10px 12px;border-radius:8px}.muted{color:#666;font-size:14px}</style>
+</head><body>${body}</body></html>`,
+    { status, headers: h },
+  );
+}
+
+async function handleAuthorize(request: Request, env: Env): Promise<Response> {
+  const oauth = env.OAUTH_PROVIDER;
+  if (request.method === "GET") {
+    const authReq = await oauth.parseAuthRequest(request);
+    const details = await oauth.describeConsent(authReq);
+    const consent = await oauth.beginConsent(authReq);
+    const name = escape(details.clientName);
+    return page(
+      "Connect Microsoft Ads",
+      `<h1>Connect ${name} to Microsoft Ads?</h1>
+<p>${details.clientDomain ? `Published by <strong>${escape(details.clientDomain)}</strong>.` : "This app registered itself; its name isn't verified."}
+Access will be sent to <strong>${escape(details.redirectHost)}</strong>.</p>
+${details.redirectIsLoopback ? `<p class="warn"><strong>This sends access to an app on your computer.</strong> Continue only if you just started connecting from it.</p>` : ""}
+<p>Next you'll sign in with Microsoft. ${name} will be able to read and change the Microsoft Ads accounts that login can reach. Changes are always previewed before they're made.</p>
+<form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}">
+<button class="primary" name="decision" value="approve">Continue to Microsoft</button><button name="decision" value="deny">Cancel</button></form>`,
+      consent.headers,
+    );
+  }
+
+  // POST: the user approved or declined.
+  const form = await request.formData();
+  const handle = String(form.get("handle") ?? "");
+  if (form.get("decision") !== "approve") {
+    const denied = await oauth.denyConsent(request, handle);
+    return new Response(null, { status: 302, headers: denied.headers });
+  }
+  const approved = await oauth.approveConsent(request, handle);
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const { state, headers } = await oauth.beginUpstream(approved.request, {
+    data: { verifier },
+    headers: approved.headers,
+  });
+  const url = new URL(AUTHORIZE_URL);
+  url.search = new URLSearchParams({
+    client_id: env.MS_CLIENT_ID,
+    response_type: "code",
+    redirect_uri: `${env.PUBLIC_URL}/callback`,
+    response_mode: "query",
+    scope: MS_SCOPES,
+    state,
+    code_challenge: await s256(verifier),
+    code_challenge_method: "S256",
+    prompt: "select_account",
+  }).toString();
+  headers.set("Location", url.toString());
+  return new Response(null, { status: 302, headers });
+}
+
+async function handleCallback(request: Request, env: Env): Promise<Response> {
+  const oauth = env.OAUTH_PROVIDER;
+  const params = new URL(request.url).searchParams;
+  const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string }>(request);
+  if (params.get("error") || !params.get("code")) {
+    headers.set("Location", authorizationErrorRedirect(original, "access_denied", params.get("error_description") ?? undefined));
+    return new Response(null, { status: 302, headers });
+  }
+  const tokens = await exchangeCode(env, params.get("code")!, `${env.PUBLIC_URL}/callback`, data.verifier);
+  const claims = decodeIdToken(tokens.idToken);
+  const email = String(claims.email ?? claims.preferred_username ?? "").toLowerCase();
+  if (!isAllowed(email, env.ALLOWED_EMAILS)) {
+    return page("Not allowed", `<h1>That Microsoft login isn't allowed</h1><p>${escape(email || "Unknown account")} isn't on this connector's allowlist.</p>`, headers, 403);
+  }
+  const userId = String(claims.oid ?? claims.sub ?? email);
+  const { redirectTo } = await oauth.completeAuthorization({
+    request: original,
+    userId,
+    metadata: { email },
+    scope: original.scope,
+    props: { email, name: String(claims.name ?? email), ms: { ...tokens, idToken: undefined } } satisfies Props,
+  });
+  headers.set("Location", redirectTo);
+  return new Response(null, { status: 302, headers });
+}
+
+function isAllowed(email: string, allowlist?: string) {
+  if (!allowlist?.trim()) return true;
+  const entries = allowlist.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return entries.some((e) => (e.startsWith("@") ? email.endsWith(e) : email === e));
+}
+
+const defaultHandler = {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === "/authorize") return await handleAuthorize(request, env);
+      if (url.pathname === "/callback") return await handleCallback(request, env);
+      if (url.pathname === "/") {
+        return page("Microsoft Ads MCP", `<h1>Microsoft Ads MCP</h1><p>Add <code>${escape(env.PUBLIC_URL)}/mcp</code> as a custom connector in Claude.</p>`);
+      }
+      return new Response("Not found", { status: 404 });
+    } catch (error) {
+      if (error instanceof AuthorizationError && (error as any).redirectTo) {
+        return Response.redirect((error as any).redirectTo, 302);
+      }
+      if (error instanceof AuthorizationError || error instanceof CimdFetchError) {
+        const msg = error instanceof AuthorizationError ? error.description : "This app could not be verified.";
+        return page("Sign-in problem", `<h1>Sign-in problem</h1><p>${escape(msg)}</p><p class="muted">Start the connection again from Claude.</p>`, undefined, 400);
+      }
+      if (error instanceof MsAuthError) {
+        return page("Microsoft sign-in failed", `<h1>Microsoft sign-in failed</h1><p>${escape(error.message)}</p>`, undefined, 400);
+      }
+      throw error;
+    }
+  },
+};
+
+// ---------- Provider ----------
+
+let provider: OAuthProvider<Env> | undefined;
+
+function getProvider(env: Env) {
+  provider ??= new OAuthProvider<Env>({
+    apiRoute: "/mcp",
+    apiHandler: apiHandler as any,
+    defaultHandler: defaultHandler as any,
+    authorizeEndpoint: "/authorize",
+    tokenEndpoint: "/token",
+    clientRegistrationEndpoint: "/register",
+    // Shorter than Microsoft's ~60 min access token, so each MCP token refresh
+    // also refreshes the Microsoft token below.
+    accessTokenTTL: 50 * 60,
+    resourceMetadata: {
+      resource: `${env.PUBLIC_URL}/mcp`,
+      authorization_servers: [env.PUBLIC_URL],
+      bearer_methods_supported: ["header"],
+      resource_name: "Microsoft Ads MCP",
+    },
+    tokenExchangeCallback: async ({ grantType, props, env: cbEnv }) => {
+      if (grantType !== "refresh_token") return;
+      const p = props as Props;
+      try {
+        const fresh = await refreshTokens(cbEnv as Env, p.ms.refreshToken);
+        const ms = { ...fresh, idToken: undefined };
+        return { newProps: { ...p, ms }, accessTokenProps: { ...p, ms } };
+      } catch (e) {
+        if (e instanceof MsAuthError && e.revoked) {
+          throw new OAuthError("invalid_grant", { description: "Microsoft access was revoked. Reconnect the connector." });
+        }
+        throw new OAuthError("temporarily_unavailable", { description: "Microsoft sign-in is unavailable", statusCode: 503 });
+      }
+    },
+  });
+  return provider;
+}
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    currentEnv = env;
+    return getProvider(env).fetch(request, env, ctx);
+  },
+};
+
+// ---------- helpers ----------
+
+function base64url(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function s256(verifier: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return base64url(new Uint8Array(digest));
+}
