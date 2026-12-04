@@ -4,7 +4,7 @@ Two remote MCP connectors for Claude, running on Cloudflare Workers (same patter
 
 | Connector | URL to add in Claude | Sign-in |
 |---|---|---|
-| Microsoft Ads (Bing) | `https://microsoft-ads-mcp.bentonlane.workers.dev/mcp` | Each person signs in with their own Microsoft login and sees only the accounts that login can reach |
+| Microsoft Ads (Bing) | `https://msads-mcp.bentonlane.workers.dev/mcp` | Each person signs in with their own Microsoft login and sees only the accounts that login can reach |
 | Criteo (retargeting) | `https://criteo-mcp.bentonlane.workers.dev/mcp` | Name + team access key; covers every advertiser that approved the Criteo app |
 
 Both read **and** write. Every write tool returns a preview (before/after) first and only makes the change when called again with `confirm: true`.
@@ -20,9 +20,9 @@ Both read **and** write. Every write tool returns a preview (before/after) first
 ### 1. Microsoft Ads credentials
 1. **Developer token:** sign in at <https://developers.ads.microsoft.com> with a Super Admin login on the Benton Lane manager account → *Request token*. Copy it.
 2. **App registration:** <https://portal.azure.com> → *Microsoft Entra ID* → *App registrations* → *New registration*.
-   - Name: `Microsoft Ads MCP`
+   - Name: `Benton Lane Ads MCP` (Azure rejects names and URLs containing "Microsoft")
    - Supported account types: **Accounts in any organizational directory and personal Microsoft accounts**
-   - Redirect URI: **Web** → `https://microsoft-ads-mcp.bentonlane.workers.dev/callback`
+   - Redirect URI: **Web** → `https://msads-mcp.bentonlane.workers.dev/callback`
    - After it's created, copy the **Application (client) ID**, then *Certificates & secrets* → *New client secret* → copy the secret **Value**.
 
 ### 2. Criteo credentials

@@ -1,13 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "microsoft-ads-mcp",
+  "name": "msads-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": { "enabled": true },
   "vars": {
     // Must match the URL this Worker is served at (no trailing slash).
-    "PUBLIC_URL": "https://microsoft-ads-mcp.bentonlane.workers.dev",
+    "PUBLIC_URL": "https://msads-mcp.bentonlane.workers.dev",
     // Optional: comma-separated emails or @domains allowed to connect. Empty = any Microsoft login
     // (they still only see accounts their own login can reach).
     "ALLOWED_EMAILS": ""
