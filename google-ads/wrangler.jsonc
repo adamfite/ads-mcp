@@ -13,12 +13,12 @@
     "ALLOWED_EMAILS": "@bentonlane.com,@vanquishecommerce.com,@vanquish.marketing",
     // Google Ads API version. Google sunsets each major version about a year after release.
     "GOOGLE_ADS_API_VERSION": "v26",
-    // Governors. "false" makes the connector read-only.
+    // "false" makes the connector read-only.
     "WRITES_ENABLED": "true",
     // Highest daily budget any campaign can be set to here (account currency).
     "MAX_DAILY_BUDGET": "5000",
-    // Most a budget can rise, or a target ROAS can fall, in one change (%).
-    "MAX_CHANGE_PCT": "25"
+    // Optional: most a budget can rise, or a target ROAS can fall, in one change (%). "0" = no limit.
+    "MAX_CHANGE_PCT": "0"
   },
   "kv_namespaces": [
     // Created by the deploy workflow on first run; replace with your own ID if deploying by hand.

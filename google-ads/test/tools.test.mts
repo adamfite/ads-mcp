@@ -126,12 +126,19 @@ const badDate = await call("run_report", { account_id: PP, report: "campaign", s
 check("bad date rejected", badDate.error);
 
 // Governors
-const raise = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "77", daily_budget: 300 }] });
-check("budget raise >25% blocked", raise.error && raise.text.includes("Blocked by governor") && raise.text.includes("250"));
+const raise = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "77", daily_budget: 5000 }] });
+check("big budget raise up to the ceiling allowed", raise.json?.preview === true && raise.json?.google_dry_run === "passed");
 const ceiling = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "77", daily_budget: 6000 }] });
 check("ceiling blocked", ceiling.error && ceiling.text.includes("ceiling"));
-const troasCut = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "77", target_roas: 2.5 }] });
-check("tROAS cut >25% blocked", troasCut.error && troasCut.text.includes("300%"));
+const troasCut = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "77", target_roas: 1.5 }] });
+check("big tROAS cut allowed", troasCut.json?.preview === true);
+const capped = buildServer(client, governorsFrom({ MAX_CHANGE_PCT: "25" }));
+const [e1, e2] = InMemoryTransport.createLinkedPair();
+await capped.connect(e1);
+const mcp3 = new Client({ name: "t3", version: "1" });
+await mcp3.connect(e2);
+const cappedRes: any = await mcp3.callTool({ name: "update_campaigns", arguments: { account_id: PP, changes: [{ campaign_id: "77", daily_budget: 300 }] } });
+check("optional % limit still works when set", cappedRes.isError && cappedRes.content[0].text.includes("250"));
 const shared = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "78", daily_budget: 55 }] });
 check("shared budget refused", shared.error && shared.text.includes("shared budget"));
 
@@ -141,6 +148,8 @@ const dry = calls.slice(before).find((c) => c.url.endsWith("googleAds:mutate"))!
 check("preview dry-runs with validateOnly", prev.json?.preview === true && prev.json?.google_dry_run === "passed" && dry.body.validateOnly === true);
 check("preview ops: campaign + budget", dry.body.mutateOperations.length === 2 && dry.body.mutateOperations[0].campaignOperation.updateMask === "status,maximizeConversionValue.targetRoas" && dry.body.mutateOperations[1].campaignBudgetOperation.update.amountMicros === "240000000");
 check("preview before/after", prev.json?.changes?.[0]?.before?.daily_budget === 200 && prev.json?.changes?.[0]?.after?.target_roas === 3.5);
+console.log("  confirm line:", prev.json?.confirm);
+check("one-line confirm", prev.json?.confirm === "Update 1 campaign(s) in Painted Paper: PP | PMax | Core: status ENABLED → PAUSED, daily budget 200/day → 240/day, target roas 400% → 350%. Go ahead?");
 const before2 = calls.length;
 const done = await call("update_campaigns", { account_id: PP, changes: [{ campaign_id: "77", daily_budget: 240 }], confirm: true });
 const real = calls.slice(before2).find((c) => c.url.endsWith("googleAds:mutate"))!;
@@ -148,10 +157,11 @@ check("confirm sends real mutate", done.json?.done === true && real.body.validat
 
 const neg = await call("add_negative_keywords", { account_id: PP, level: "shared_list", entity_id: "321", keywords: [{ text: "free", match_type: "PHRASE" }] });
 const negOp = calls.filter((c) => c.url.endsWith("googleAds:mutate")).pop()!.body.mutateOperations[0];
-check("shared list negative op", neg.json?.preview === true && negOp.sharedCriterionOperation.create.sharedSet === `customers/${PP}/sharedSets/321`);
+check("shared list negative op", neg.json?.confirm?.includes("-free [PHRASE]") && neg.json?.preview === true && negOp.sharedCriterionOperation.create.sharedSet === `customers/${PP}/sharedSets/321`);
 
 const badKw = await call("add_keywords", { account_id: PP, ad_group_id: "1", keywords: [{ text: "bad kw!!", match_type: "EXACT" }] });
 check("Google dry-run failure shown in preview", badKw.json?.google_dry_run?.failed?.includes("criterionError.INVALID_KEYWORD_TEXT") && badKw.json?.google_dry_run?.failed?.includes("req-123"));
+check("no confirm line when dry run fails", badKw.json?.confirm === undefined);
 
 const rawBudget = await call("mutate", { account_id: PP, summary: "x", operations: [{ campaignBudgetOperation: { update: {} } }] });
 check("raw mutate refuses budgets", rawBudget.error);

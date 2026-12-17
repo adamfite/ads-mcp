@@ -5,21 +5,21 @@ import { GoogleAdsClient, type Account, cleanId, flatten, tidy, toMicros, round 
 export interface Governors {
   writesEnabled: boolean;
   maxDailyBudget: number; // account currency
-  maxChangePct: number; // max % a budget can rise, or a tROAS can fall, in one change
+  maxChangePct: number; // max % a budget can rise, or a tROAS can fall, in one change (0 = no limit)
 }
 
 export function governorsFrom(env: { WRITES_ENABLED?: string; MAX_DAILY_BUDGET?: string; MAX_CHANGE_PCT?: string }): Governors {
   return {
     writesEnabled: (env.WRITES_ENABLED ?? "true").toLowerCase() !== "false",
     maxDailyBudget: Number(env.MAX_DAILY_BUDGET || 5000),
-    maxChangePct: Number(env.MAX_CHANGE_PCT || 25),
+    maxChangePct: Number(env.MAX_CHANGE_PCT || 0),
   };
 }
 
 const confirmField = z
   .boolean()
   .default(false)
-  .describe("Leave false to get a preview (Google dry-runs it, nothing changes). Set true only after the user has approved the preview.");
+  .describe("Leave false first: nothing changes; you get a before/after preview (dry-run by Google) and a one-line confirmation to ask the user. Set true only after they say yes.");
 
 const accountField = z.string().describe("Account ID (123-456-7890 or 1234567890) or exact account name from list_accounts");
 
@@ -98,9 +98,10 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
       instructions:
         "Google Ads for Benton Lane brands and clients. Start with list_accounts. Use run_report for standard readouts and search for any GAQL query " +
         "(field_metadata shows which fields exist). Money is in the account's currency, already converted from micros; roas = conversion value / cost. " +
-        "Every tool that changes an account returns a preview that Google has dry-run; only call it again with confirm: true after the user approves the preview. " +
-        `Governors: daily budgets are capped at ${gov.maxDailyBudget}, and a budget can't rise (or a target ROAS fall) more than ${gov.maxChangePct}% in one change. ` +
-        "If a governor blocks a change, tell the user rather than working around it." +
+        "Before any change, call the tool without confirm: it returns a before/after preview that Google has dry-run plus a one-line confirm question. Show the preview, ask the confirm line, and call again with confirm: true once the user says yes. " +
+        `Daily budgets can't be set above ${gov.maxDailyBudget}` +
+        (gov.maxChangePct > 0 ? `, and a budget can't rise (or a target ROAS fall) more than ${gov.maxChangePct}% in one change` : "") +
+        ". If that blocks a change, tell the user rather than working around it." +
         (gov.writesEnabled ? "" : " Write tools are switched off on this connector (read-only)."),
     },
   );
@@ -109,9 +110,13 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
     if (!gov.writesEnabled) throw new Error("Changes are switched off on this connector (WRITES_ENABLED=false). It is read-only.");
   };
 
-  /** Preview = Google validateOnly dry run. Confirm = the real call. */
-  async function previewOrRun(acct: Account, action: string, plan: unknown, operations: any[], confirm: boolean) {
+  /**
+   * Without confirm: Google dry-runs the change (validateOnly) and the tool returns the
+   * full before/after preview plus a one-line confirmation question. With confirm: the real call.
+   */
+  async function previewOrRun(acct: Account, action: string, plan: unknown, lines: string[], operations: any[], confirm: boolean) {
     requireWrites();
+    const where = `${acct.name} (${acct.id})`;
     if (!confirm) {
       let validation: unknown = "passed";
       try {
@@ -123,15 +128,16 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
       } catch (e) {
         validation = { failed: e instanceof Error ? e.message : String(e) };
       }
+      const ok = validation === "passed";
       return text({
         preview: true,
-        action: `${action} in ${acct.name} (${acct.id})`,
+        action: `${action} in ${where}`,
         google_dry_run: validation,
         changes: plan,
-        next_step:
-          validation === "passed"
-            ? "Nothing has changed yet. Show this to the user; if they approve, call the same tool again with confirm: true."
-            : "Google rejected the dry run, so this would fail. Fix the problem before asking the user to approve.",
+        ...(ok && { confirm: `${action} in ${acct.name}: ${lines.join("; ")}. Go ahead?` }),
+        next_step: ok
+          ? "Nothing has changed yet. Show the user the preview, then ask the confirm line word for word. When they say yes, call the same tool again with confirm: true."
+          : "Google rejected the dry run, so this would fail. Fix the problem before asking the user to confirm.",
       });
     }
     const res = await client.call(
@@ -139,7 +145,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
       { mutateOperations: operations, responseContentType: "RESOURCE_NAME_ONLY" },
       { loginCustomerId: acct.loginCustomerId },
     );
-    return text({ done: true, action: `${action} in ${acct.name} (${acct.id})`, changes: plan, results: res?.mutateOperationResponses ?? res });
+    return text({ done: true, action: `${action} in ${where}`, changes: lines, results: res?.mutateOperationResponses ?? res });
   }
 
   const reads = { readOnlyHint: true } as const;
@@ -322,7 +328,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
     },
   );
 
-  // ---------- Writes (Google dry-run preview first, then confirm) ----------
+  // ---------- Writes (preview + one-line confirmation first, then confirm: true) ----------
 
   server.registerTool(
     "update_campaigns",
@@ -385,7 +391,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           if (ch.target_roas !== undefined) {
             if (c.biddingStrategy) throw new Error(`"${c.name}" uses a portfolio bid strategy; change its target in Google Ads.`);
             if (!troasField) throw new Error(`"${c.name}" bids with ${c.biddingStrategyType}, which has no target ROAS.`);
-            if (curTroas && ch.target_roas < curTroas * (1 - gov.maxChangePct / 100)) {
+            if (gov.maxChangePct > 0 && curTroas && ch.target_roas < curTroas * (1 - gov.maxChangePct / 100)) {
               throw new Error(
                 `Blocked by governor: "${c.name}" target ROAS ${pct(curTroas)} → ${pct(ch.target_roas)} is a cut of more than ${gov.maxChangePct}% in one change. ` +
                   `The lowest allowed now is ${pct(curTroas * (1 - gov.maxChangePct / 100))}.`,
@@ -399,7 +405,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           if (ch.daily_budget !== undefined) {
             if (budget.explicitlyShared) throw new Error(`"${c.name}" uses shared budget "${budget.resourceName}"; change that budget in Google Ads.`);
             if (ch.daily_budget > gov.maxDailyBudget) throw new Error(`Blocked by governor: ${ch.daily_budget}/day for "${c.name}" is over the ${gov.maxDailyBudget}/day ceiling.`);
-            if (curBudget && ch.daily_budget > curBudget * (1 + gov.maxChangePct / 100)) {
+            if (gov.maxChangePct > 0 && curBudget && ch.daily_budget > curBudget * (1 + gov.maxChangePct / 100)) {
               throw new Error(
                 `Blocked by governor: "${c.name}" budget ${curBudget} → ${ch.daily_budget}/day is a raise of more than ${gov.maxChangePct}% in one change. ` +
                   `The most allowed now is ${round(curBudget * (1 + gov.maxChangePct / 100), 2)}/day.`,
@@ -420,7 +426,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           });
         }
         if (!ops.length) throw new Error("No changes given.");
-        return await previewOrRun(acct, `Update ${plan.length} campaign(s)`, plan, ops, confirm);
+        return await previewOrRun(acct, `Update ${plan.length} campaign(s)`, plan, plan.map(changeLine), ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -481,7 +487,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           });
         }
         if (!ops.length) throw new Error("No changes given.");
-        return await previewOrRun(acct, `Update ${plan.length} ad group(s)`, plan, ops, confirm);
+        return await previewOrRun(acct, `Update ${plan.length} ad group(s)`, plan, plan.map(changeLine), ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -534,13 +540,13 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           if (!mask.length) continue;
           ops.push({ adGroupCriterionOperation: { update, updateMask: mask.join(",") } });
           plan.push({
-            keyword: `${k.keyword?.text} [${k.keyword?.matchType}]`,
+            name: `${k.keyword?.text} [${k.keyword?.matchType}]`,
             before: { status: k.status, cpc_bid: curBid },
             after: { status: ch.status ?? k.status, cpc_bid: ch.cpc_bid ?? curBid },
           });
         }
         if (!ops.length) throw new Error("No changes given.");
-        return await previewOrRun(acct, `Update ${plan.length} keyword(s)`, plan, ops, confirm);
+        return await previewOrRun(acct, `Update ${plan.length} keyword(s)`, plan, plan.map(changeLine), ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -584,7 +590,8 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
             },
           },
         }));
-        return await previewOrRun(acct, `Add ${keywords.length} keyword(s) to ad group ${cleanId(ad_group_id)}`, keywords, ops, confirm);
+        const lines = keywords.map((k) => `${k.text} [${k.match_type}]${k.cpc_bid !== undefined ? ` at ${k.cpc_bid}` : ""}${k.status === "PAUSED" ? " (paused)" : ""}`);
+        return await previewOrRun(acct, `Add ${keywords.length} keyword(s) to ad group ${cleanId(ad_group_id)}`, keywords, lines, ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -617,7 +624,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           if (level === "ad_group") return { adGroupCriterionOperation: { create: { adGroup: rn(acct, "adGroups", entity_id), negative: true, keyword } } };
           return { sharedCriterionOperation: { create: { sharedSet: rn(acct, "sharedSets", entity_id), keyword } } };
         });
-        return await previewOrRun(acct, `Add ${keywords.length} negative(s) to ${level} ${cleanId(entity_id)}`, keywords, ops, confirm);
+        return await previewOrRun(acct, `Add ${keywords.length} negative(s) to ${level} ${cleanId(entity_id)}`, keywords, keywords.map((k) => `-${k.text} [${k.match_type}]`), ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -645,7 +652,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
         const kind = level === "campaign" ? "campaignCriteria" : level === "ad_group" ? "adGroupCriteria" : "sharedCriteria";
         const opName = level === "campaign" ? "campaignCriterionOperation" : level === "ad_group" ? "adGroupCriterionOperation" : "sharedCriterionOperation";
         const ops = criterion_ids.map((id) => ({ [opName]: { remove: rn(acct, kind, entity_id, id) } }));
-        return await previewOrRun(acct, `Remove ${criterion_ids.length} negative(s) from ${level} ${cleanId(entity_id)}`, criterion_ids, ops, confirm);
+        return await previewOrRun(acct, `Remove ${criterion_ids.length} negative(s) from ${level} ${cleanId(entity_id)}`, criterion_ids, criterion_ids.map((id) => `criterion ${cleanId(id)}`), ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -659,11 +666,11 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
       description:
         "Any change the other tools don't cover (ads, assets, sitelinks, audiences, labels, new campaigns...). Pass Google Ads API mutateOperations " +
         "exactly as GoogleAdsService.Mutate takes them (camelCase JSON), e.g. [{\"adGroupAdOperation\":{\"update\":{...},\"updateMask\":\"status\"}}]. " +
-        "Budget and bid-target changes are refused here so the governors hold: use update_campaigns. New campaigns are always created paused. Previews first.",
+        "Budget and bid-target changes go through update_campaigns instead. New campaigns are always created paused. Previews first.",
       inputSchema: z.object({
         account_id: accountField,
         operations: z.array(z.record(z.string(), z.unknown())).min(1).max(1000),
-        summary: z.string().describe("One line saying what this does, shown in the preview"),
+        summary: z.string().describe("One line saying what this does, used in the preview and the confirm question"),
         confirm: confirmField,
       }),
     },
@@ -673,13 +680,13 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
         const acct = await client.resolveAccount(account_id);
         const notes: string[] = [];
         const ops = operations.map((op: any, i) => {
-          if (op.campaignBudgetOperation) throw new Error(`Operation ${i}: budget changes go through update_campaigns, where the budget governors apply.`);
+          if (op.campaignBudgetOperation) throw new Error(`Operation ${i}: budget changes go through update_campaigns, where the budget ceiling applies.`);
           if (op.biddingStrategyOperation?.update) throw new Error(`Operation ${i}: portfolio bid strategy changes aren't allowed here; make them in Google Ads.`);
           const camp = op.campaignOperation;
           if (camp?.update) {
             const mask = String(camp.updateMask ?? "");
             if (/budget|target_?roas|targetRoas|target_?cpa|targetCpa|maximize|bidding/i.test(mask)) {
-              throw new Error(`Operation ${i}: budget and bid-target fields go through update_campaigns, where the governors apply.`);
+              throw new Error(`Operation ${i}: budget and bid-target fields go through update_campaigns.`);
             }
           }
           if (camp?.create) {
@@ -688,7 +695,7 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
           }
           return op;
         });
-        return await previewOrRun(acct, summary, { operations: ops, notes }, ops, confirm);
+        return await previewOrRun(acct, summary, { operations: ops, notes }, notes.length ? notes : [`${ops.length} operation(s)`], ops, confirm);
       } catch (e) {
         return fail(e);
       }
@@ -699,6 +706,23 @@ export function buildServer(client: GoogleAdsClient, gov: Governors) {
 }
 
 const pct = (r: number) => `${Math.round(r * 100)}%`;
+
+const LABELS: Record<string, (v: any) => string> = {
+  daily_budget: (v) => (v === null || v === undefined ? "none" : `${v}/day`),
+  target_roas: (v) => (v === null || v === undefined ? "none" : pct(v)),
+  cpc_bid: (v) => (v === null || v === undefined ? "default" : String(v)),
+};
+
+/** "PP | PMax: daily budget 200/day → 300/day, target roas 400% → 300%" */
+function changeLine(p: { name?: string; before: Record<string, any>; after: Record<string, any> }) {
+  const diffs = Object.keys(p.after)
+    .filter((k) => p.after[k] !== p.before[k])
+    .map((k) => {
+      const f = LABELS[k] ?? ((v: any) => String(v));
+      return `${k.replace(/_/g, " ")} ${f(p.before[k])} → ${f(p.after[k])}`;
+    });
+  return `${p.name}: ${diffs.join(", ") || "no change"}`;
+}
 
 function slimCampaign(r: any) {
   const c = r.campaign ?? {};

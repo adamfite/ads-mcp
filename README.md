@@ -18,11 +18,12 @@ All three read **and** write. Every write tool returns a preview (before/after) 
 
 **Google Ads:** `list_accounts`, `list_campaigns`, `run_report` (account / campaign / ad group / keyword / search term / product / asset group), `search` (any GAQL query), `field_metadata`, `list_negative_keywords` (campaign, ad group or shared list), `update_campaigns` (status, daily budget, target ROAS, name), `update_ad_groups` (status, CPC bid, name), `update_keywords` (status, bid), `add_keywords`, `add_negative_keywords`, `remove_negative_keywords`, `mutate` (any other change: ads, assets, new campaigns). API version `v26`, set by `GOOGLE_ADS_API_VERSION` in `google-ads/wrangler.jsonc`; bump it before Google sunsets v26 (about Oct 2027).
 
-Google Ads governors (in `google-ads/wrangler.jsonc`):
+Google Ads safety settings (in `google-ads/wrangler.jsonc`):
+- Every change returns the full before/after preview (dry-run by Google) plus a one-line "Go ahead?" confirmation, and only happens after a yes.
 - `MAX_DAILY_BUDGET` (default 5000): no campaign budget can be set above this.
-- `MAX_CHANGE_PCT` (default 25): a budget can't rise, and a target ROAS can't fall, more than this in one change.
+- `MAX_CHANGE_PCT` (default 0 = off): optional cap on how much a budget can rise, or a target ROAS can fall, in one change.
 - `WRITES_ENABLED` (default true): set to `"false"` to make the connector read-only.
-- `mutate` refuses budget and bid-target changes so the governors can't be skipped, and creates new campaigns paused.
+- `mutate` sends budget and bid-target changes to `update_campaigns`, and creates new campaigns paused.
 
 ## One-time setup
 
