@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "google-ads-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+  "vars": {
+    // Must match the URL this Worker is served at (no trailing slash).
+    "PUBLIC_URL": "https://google-ads-mcp.bentonlane.workers.dev",
+    // Comma-separated emails or @domains allowed to connect. Empty = any Google login
+    // (they still only see accounts their own login can reach).
+    "ALLOWED_EMAILS": "@bentonlane.com,@vanquishecommerce.com,@vanquish.marketing",
+    // Google Ads API version. Google sunsets each major version about a year after release.
+    "GOOGLE_ADS_API_VERSION": "v26",
+    // "false" makes the connector read-only.
+    "WRITES_ENABLED": "true",
+    // Highest daily budget any campaign can be set to here (account currency).
+    "MAX_DAILY_BUDGET": "5000",
+    // Optional: most a budget can rise, or a target ROAS can fall, in one change (%). "0" = no limit.
+    "MAX_CHANGE_PCT": "0"
+  },
+  "kv_namespaces": [
+    // Created by the deploy workflow on first run; replace with your own ID if deploying by hand.
+    { "binding": "OAUTH_KV", "id": "REPLACE_WITH_KV_ID" }
+  ]
+  // Secrets (set by the GitHub workflow or `wrangler secret put`):
+  //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_ADS_DEVELOPER_TOKEN
+}
