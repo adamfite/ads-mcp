@@ -8,12 +8,12 @@ on:
       target:
         description: Which connector to deploy
         type: choice
-        options: [both, microsoft-ads, criteo]
-        default: both
+        options: [all, microsoft-ads, criteo, google-ads]
+        default: all
 
 jobs:
   microsoft-ads:
-    if: github.event_name == 'push' || inputs.target == 'both' || inputs.target == 'microsoft-ads'
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'microsoft-ads'
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -28,7 +28,7 @@ jobs:
       - run: scripts/deploy.sh microsoft-ads MS_CLIENT_ID=MS_CLIENT_ID MS_CLIENT_SECRET=MS_CLIENT_SECRET MS_DEVELOPER_TOKEN=MS_DEVELOPER_TOKEN
 
   criteo:
-    if: github.event_name == 'push' || inputs.target == 'both' || inputs.target == 'criteo'
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'criteo'
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -41,3 +41,24 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: scripts/deploy.sh criteo CRITEO_CLIENT_ID=CRITEO_CLIENT_ID CRITEO_CLIENT_SECRET=CRITEO_CLIENT_SECRET CONNECTOR_ACCESS_KEY=CRITEO_CONNECTOR_ACCESS_KEY
+
+  google-ads:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'google-ads'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GOOGLE_ADS_CLIENT_ID: ${{ secrets.GOOGLE_ADS_CLIENT_ID }}
+      GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+      GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Deploy (skipped until the Google secrets are added)
+        run: |
+          if [ -z "$GOOGLE_ADS_CLIENT_ID" ] || [ -z "$GOOGLE_ADS_DEVELOPER_TOKEN" ]; then
+            echo "::notice::Google Ads secrets not set yet; skipping google-ads deploy."
+            exit 0
+          fi
+          scripts/deploy.sh google-ads GOOGLE_CLIENT_ID=GOOGLE_ADS_CLIENT_ID GOOGLE_CLIENT_SECRET=GOOGLE_ADS_CLIENT_SECRET GOOGLE_ADS_DEVELOPER_TOKEN=GOOGLE_ADS_DEVELOPER_TOKEN
