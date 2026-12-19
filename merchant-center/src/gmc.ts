@@ -201,10 +201,12 @@ export class MerchantClient {
 
   async resolveAccount(idOrName: string): Promise<Account> {
     const id = cleanId(idOrName);
-    const accounts = await this.listAccounts();
     if (id && /^\d+$/.test(idOrName.trim())) {
+      // A numeric ID works even when listing fails (e.g. before register_api_access has run).
+      const accounts = await this.listAccounts().catch(() => [] as Account[]);
       return accounts.find((a) => a.id === id) ?? { id, name: id, testAccount: false };
     }
+    const accounts = await this.listAccounts();
     const needle = idOrName.trim().toLowerCase();
     const exact = accounts.filter((a) => a.name.toLowerCase() === needle);
     if (exact.length === 1) return exact[0];
