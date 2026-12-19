@@ -12,6 +12,7 @@ const KEY1 = productKey("PP-1"); // en~US~PP-1
 const KEY2 = productKey("PP-2");
 const KEYNEW = productKey("PP-NEW");
 const patched = new Set<string>();
+let blockList = false;
 
 (globalThis as any).fetch = async (input: any, init: any = {}) => {
   const url = new URL(String(input));
@@ -21,6 +22,7 @@ const patched = new Set<string>();
   calls.push({ method, url: url.toString(), body });
   const j = (o: any, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json" } });
 
+  if (path === "/accounts/v1/accounts" && blockList) return j({ error: { code: 401, message: "GCP project with id x is not registered with the merchant account." } }, 401);
   if (path === "/accounts/v1/accounts") return j({ accounts: [{ name: `accounts/${MCA}`, accountId: MCA, accountName: "Benton Lane MCA" }, { name: `accounts/${HC}`, accountId: HC, accountName: "Hillcroft", timeZone: { id: "America/Chicago" } }] });
   if (path === `/accounts/v1/accounts/${MCA}:listSubaccounts`) return j({ accounts: [{ name: `accounts/${PP}`, accountId: PP, accountName: "Painted Paper" }] });
   if (path.endsWith(":listSubaccounts")) return j({ error: { code: 403, message: "not an advanced account" } }, 403);
@@ -198,6 +200,11 @@ check("clear all = delete input", calls.slice(n2).some((c) => c.method === "DELE
 
 const unreg = await call("get_product", { account_id: UNREG, offer_id: "A" });
 check("unregistered project hint", unreg.error && unreg.text.includes("register_api_access"));
+blockList = true;
+(client as any).accountCache = undefined;
+const regUnreg = await call("register_api_access", { account_id: UNREG });
+check("register works by ID even when listing is blocked", regUnreg.json?.preview === true);
+blockList = false;
 const reg = await call("register_api_access", { account_id: HC });
 check("register previews with contact email", reg.json?.preview && reg.json.confirm.includes("adam@bentonlane.com"));
 
