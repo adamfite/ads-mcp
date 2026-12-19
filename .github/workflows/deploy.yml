@@ -8,7 +8,7 @@ on:
       target:
         description: Which connector to deploy
         type: choice
-        options: [all, microsoft-ads, criteo, google-ads]
+        options: [all, microsoft-ads, criteo, google-ads, merchant-center]
         default: all
 
 jobs:
@@ -62,3 +62,24 @@ jobs:
             exit 0
           fi
           scripts/deploy.sh google-ads GOOGLE_CLIENT_ID=GOOGLE_ADS_CLIENT_ID GOOGLE_CLIENT_SECRET=GOOGLE_ADS_CLIENT_SECRET GOOGLE_ADS_DEVELOPER_TOKEN=GOOGLE_ADS_DEVELOPER_TOKEN
+
+  merchant-center:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'merchant-center'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Same Google OAuth client as the Google Ads connector (it just needs a second redirect URI).
+      GOOGLE_ADS_CLIENT_ID: ${{ secrets.GOOGLE_ADS_CLIENT_ID }}
+      GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Deploy (skipped until the Google secrets are added)
+        run: |
+          if [ -z "$GOOGLE_ADS_CLIENT_ID" ] || [ -z "$GOOGLE_ADS_CLIENT_SECRET" ]; then
+            echo "::notice::Google OAuth secrets not set yet; skipping merchant-center deploy."
+            exit 0
+          fi
+          scripts/deploy.sh merchant-center GOOGLE_CLIENT_ID=GOOGLE_ADS_CLIENT_ID GOOGLE_CLIENT_SECRET=GOOGLE_ADS_CLIENT_SECRET

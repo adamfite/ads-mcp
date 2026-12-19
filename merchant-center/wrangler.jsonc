@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "merchant-center-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+  "vars": {
+    // Must match the URL this Worker is served at (no trailing slash).
+    "PUBLIC_URL": "https://merchant-center-mcp.bentonlane.workers.dev",
+    // Comma-separated emails or @domains allowed to connect. Empty = any Google login
+    // (they still only see accounts their own login can reach).
+    "ALLOWED_EMAILS": "@bentonlane.com,@vanquishecommerce.com,@vanquish.marketing",
+    // "false" makes the connector read-only.
+    "WRITES_ENABLED": "true",
+    // Most products one override/clear call can touch (max 200).
+    "MAX_ITEMS_PER_CHANGE": "50"
+  },
+  "kv_namespaces": [
+    // Created by the deploy workflow on first run; replace with your own ID if deploying by hand.
+    { "binding": "OAUTH_KV", "id": "REPLACE_WITH_KV_ID" }
+  ]
+  // Secrets (set by the GitHub workflow or `wrangler secret put`):
+  //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET (the same OAuth client as the Google Ads connector)
+}

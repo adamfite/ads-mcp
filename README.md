@@ -1,14 +1,15 @@
 # ads-mcp
 
-Three remote MCP connectors for Claude, running on Cloudflare Workers (same pattern as `pinterest-mcp`):
+Four remote MCP connectors for Claude, running on Cloudflare Workers (same pattern as `pinterest-mcp`):
 
 | Connector | URL to add in Claude | Sign-in |
 |---|---|---|
 | Microsoft Ads (Bing) | `https://msads-mcp.bentonlane.workers.dev/mcp` | Each person signs in with their own Microsoft login and sees only the accounts that login can reach |
 | Criteo (retargeting) | `https://criteo-mcp.bentonlane.workers.dev/mcp` | Name + team access key; covers every advertiser that approved the Criteo app |
 | Google Ads | `https://google-ads-mcp.bentonlane.workers.dev/mcp` | Each person signs in with their own Google login and sees only the accounts that login can reach (directly or through a manager account) |
+| Google Merchant Center | `https://merchant-center-mcp.bentonlane.workers.dev/mcp` | Each person signs in with their own Google login and sees only the Merchant Center accounts that login can reach (including sub-accounts of an advanced account) |
 
-All three read **and** write. Every write tool returns a preview (before/after) first and only makes the change when called again with `confirm: true`. Google Ads previews are also dry-run by Google (`validateOnly`), so a change that would fail shows up before anyone approves it.
+All four read **and** write. Every write tool returns a preview (before/after) first and only makes the change when called again with `confirm: true`. Google Ads previews are also dry-run by Google (`validateOnly`), so a change that would fail shows up before anyone approves it.
 
 ## Tools
 
@@ -17,6 +18,10 @@ All three read **and** write. Every write tool returns a preview (before/after) 
 **Criteo:** `list_advertisers`, `list_campaigns`, `list_ad_sets`, `get_ad_set`, `run_report`, `update_ad_sets` (budget, bid, name, dates), `start_ad_sets`, `stop_ad_sets`, `update_campaign_spend_limits`, `api_request` (any other Marketing Solutions endpoint). API version `2026-07` (set in `criteo/src/criteo.ts`).
 
 **Google Ads:** `list_accounts`, `list_campaigns`, `run_report` (account / campaign / ad group / keyword / search term / product / asset group), `search` (any GAQL query), `field_metadata`, `list_negative_keywords` (campaign, ad group or shared list), `update_campaigns` (status, daily budget, target ROAS, name), `update_ad_groups` (status, CPC bid, name), `update_keywords` (status, bid), `add_keywords`, `add_negative_keywords`, `remove_negative_keywords`, `mutate` (any other change: ads, assets, new campaigns). API version `v26`, set by `GOOGLE_ADS_API_VERSION` in `google-ads/wrangler.jsonc`; bump it before Google sunsets v26 (about Oct 2027).
+
+**Merchant Center:** `list_accounts`, `account_health` (approved / pending / disapproved counts, top product issues, account issues, programs), `find_products` (by offer ID, title, brand, item group, product type, status), `get_product` (final attributes, custom labels, issues per destination), `performance_report` (clicks / impressions / conversions by product, brand, category, product type, custom label, date, ads vs free listings), `pricing_report` (price insights, price vs benchmark), `best_sellers`, `competitive_visibility`, `report_search` (any Merchant Center Query Language query), `list_data_sources`, `get_data_source` (with latest upload stats and issues), `list_promotions`, `register_api_access`, `fetch_data_source` ("Fetch now"), `create_supplemental_source`, `set_product_overrides`, `clear_product_overrides`, `api_request` (any other Merchant API v1 call). Uses the **Merchant API v1** (the Content API for Shopping was shut down Aug 18, 2026).
+
+How Merchant Center changes work: product edits go into an **API supplemental data source** that sits first in each primary feed's default rule. The Shopify / file / Sheets feeds aren't touched; the supplemental values win until cleared. `create_supplemental_source` sets that up once per account. Only the fields sent change (patch with an update mask), so a custom label change doesn't wipe an earlier title override. Settings in `merchant-center/wrangler.jsonc`: `WRITES_ENABLED`, `MAX_ITEMS_PER_CHANGE` (default 50 products per call).
 
 Google Ads safety settings (in `google-ads/wrangler.jsonc`):
 - Every change returns the full before/after preview (dry-run by Google) plus a one-line "Go ahead?" confirmation, and only happens after a yes.
@@ -69,13 +74,20 @@ Repo → *Settings* → *Secrets and variables* → *Actions* → add:
 | `GOOGLE_ADS_CLIENT_SECRET` | Google OAuth client secret from step 3 |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | Google Ads developer token |
 
-Then *Actions* → **Deploy MCP connectors** → *Run workflow*. Pushing to `main` redeploys all three (Google Ads is skipped until its secrets exist).
+### 5b. Merchant Center (reuses the Google Ads OAuth client: no new secrets)
+Same Google Cloud project (`google-ads-mcp`).
+1. *APIs & Services* → *Library* → search **Merchant API** → *Enable*.
+2. *Google Auth Platform* → *Data Access* → *Add or remove scopes* → add `https://www.googleapis.com/auth/content` → Save.
+3. *Clients* → open **Google Ads MCP** → *Authorized redirect URIs* → add `https://merchant-center-mcp.bentonlane.workers.dev/callback` → Save.
+4. After connecting in Claude, run `register_api_access` once for each Merchant Center account (each brand's own account, signed in as an admin of it). Google blocks Merchant API calls from a Cloud project until it's registered with the account.
+
+Then *Actions* → **Deploy MCP connectors** → *Run workflow*. Pushing to `main` redeploys all four (Google Ads and Merchant Center are skipped until their secrets exist).
 
 ### 6. Add the connectors in Claude
 Settings → Connectors → *Add custom connector* → paste each `/mcp` URL above → Connect.
 
 ## Optional
-- **Who can connect to Google Ads:** `ALLOWED_EMAILS` in `google-ads/wrangler.jsonc` (default `@bentonlane.com,@vanquishecommerce.com,@vanquish.marketing`). Add a full email for anyone outside those domains.
+- **Who can connect to Google Ads / Merchant Center:** `ALLOWED_EMAILS` in `google-ads/wrangler.jsonc` and `merchant-center/wrangler.jsonc` (default `@bentonlane.com,@vanquishecommerce.com,@vanquish.marketing`). Add a full email for anyone outside those domains.
 - **Limit who can connect to Microsoft Ads:** set `ALLOWED_EMAILS` in `microsoft-ads/wrangler.jsonc` (e.g. `@bentonlane.com,adam@vanquishecommerce.com`).
-- **Tests:** `cd google-ads && npm i && npm test` runs every tool against a mocked Google Ads API.
+- **Tests:** `cd google-ads && npm i && npm test` (or `cd merchant-center`) runs every tool against a mocked API.
 - **Local dev:** `cd microsoft-ads && npm i && npx wrangler dev` with a `.dev.vars` file holding the secrets and `PUBLIC_URL=http://localhost:8787`.
